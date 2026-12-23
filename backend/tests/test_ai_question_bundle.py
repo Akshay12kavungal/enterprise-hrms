@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 import pytest
+from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.utils import timezone
 from rest_framework import status
@@ -247,6 +248,7 @@ QUESTION_BUNDLE = [
     ("employee_user", "Show recruitment pipeline summary", "recruitment", ["Access restricted"], ["Aarav Verma"], False),
     ("employee_user", "Show active onboarding and offboarding", "onboarding_offboarding_summary", ["Access restricted"], ["Relocation"], False),
     ("employee_user", "Show payroll expenditure analytics", "payroll_analytics", ["Access restricted"], ["100,000.00"], False),
+    ("employee_user", "check toady empolee absents", "daily_attendance", ["Access restricted"], [], False),
     # --- Manager ---
     ("manager_user", "Show my direct reports", "department_stats", ["Sid Dev"], [], False),
     ("manager_user", "Show pending approvals for my team", "pending_approvals", ["Sid Dev", "Casual Leave", "7.5"], [], False),
@@ -258,6 +260,7 @@ QUESTION_BUNDLE = [
     ("hr_user", "Show recruitment pipeline summary", "recruitment", ["JOB-PY-01", "INTERVIEW"], [], False),
     ("hr_user", "Show active onboarding and offboarding", "onboarding_offboarding_summary", ["Sid Dev", "Peer Other"], [], False),
     ("hr_user", "Show monthly attendance statistics", "attendance_analytics", ["PRESENT"], [], False),
+    ("hr_user", "check toady empolee absents", "daily_attendance", ["Daily Attendance Status", "Not Marked"], [], False),
     ("hr_user", "Show payroll expenditure analytics", "payroll_analytics", ["Access restricted"], ["100,000.00"], False),
     # --- Payroll Admin ---
     ("payroll_user", "Show payroll expenditure analytics", "payroll_analytics", ["100,000.00", "85,000.00"], [], False),
@@ -283,6 +286,7 @@ def test_ai_question_bundle(
     expect_sources,
 ):
     client = auth_client(ai_test_world[role_key])
+    cache.clear()
     res = client.post("/api/v1/ai/chat/", {"message": question})
     assert res.status_code == status.HTTP_200_OK, f"HTTP {res.status_code}: {res.data}"
 

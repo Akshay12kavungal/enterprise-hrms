@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from config.security import mask_pii
 from .models import (
     EmergencyContact,
     Employee,
@@ -98,6 +99,8 @@ class EmployeeSelfUpdateSerializer(serializers.ModelSerializer):
 
 
 class EmployeeSensitiveProfileSerializer(serializers.ModelSerializer):
+    MASKED_FIELDS = ("bank_account_number", "pan_number", "aadhaar_number", "passport_number")
+
     class Meta:
         model = EmployeeSensitiveProfile
         fields = [
@@ -117,6 +120,22 @@ class EmployeeSensitiveProfileSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["employee", "updated_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self.context.get("reveal", False):
+            for field in self.MASKED_FIELDS:
+                if data.get(field):
+                    data[field] = mask_pii(data[field], visible_tail=4)
+        return data
+
+    def update(self, instance, validated_data):
+        # Never overwrite stored secrets with unchanged masked placeholder values.
+        for field in self.MASKED_FIELDS:
+            val = validated_data.get(field)
+            if isinstance(val, str) and "*" in val:
+                validated_data.pop(field, None)
+        return super().update(instance, validated_data)
 
 
 class EmergencyContactSerializer(serializers.ModelSerializer):
@@ -148,7 +167,31 @@ class EmployeeDocumentSerializer(serializers.ModelSerializer):
             "notes",
             "created_at",
         ]
-        read_only_fields = ["employee", "verified_by", "uploaded_by", "created_at"]
+        read_only_fields = ["employee", "is_verified", "verified_by", "uploaded_by", "created_at"]
+
+    def validate_file(self, value):
+        if value is None:
+            return value
+        name = (value.name or "").lower()
+        allowed_exts = (".pdf", ".docx", ".doc", ".png", ".jpg", ".jpeg", ".txt")
+        if not name.endswith(allowed_exts):
+            raise serializers.ValidationError(
+                "Only PDF, DOC, DOCX, PNG, JPG, JPEG, and TXT files are supported."
+            )
+        if value.size > 10 * 1024 * 1024:
+            raise serializers.ValidationError("File size must not exceed 10 MB.")
+        content_type = (getattr(value, "content_type", "") or "").lower()
+        allowed_mimes = {
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/png",
+            "image/jpeg",
+            "text/plain",
+        }
+        if content_type and content_type not in allowed_mimes:
+            raise serializers.ValidationError(f"Unsupported file MIME type: {content_type}.")
+        return value
 
 
 class EmploymentHistorySerializer(serializers.ModelSerializer):
@@ -185,3 +228,38 @@ class HRRequestSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["employee", "resolved_at", "created_at", "updated_at"]
+
+
+class HRRequestEmployeeSerializer(serializers.ModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name", read_only=True)
+    employee_code = serializers.CharField(source="employee.employee_id", read_only=True)
+    assigned_to_name = serializers.CharField(source="assigned_to.full_name", read_only=True, default="")
+
+    class Meta:
+        model = HRRequest
+        fields = [
+            "id",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "title",
+            "category",
+            "priority",
+            "description",
+            "status",
+            "assigned_to",
+            "assigned_to_name",
+            "resolution_notes",
+            "resolved_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "employee",
+            "status",
+            "assigned_to",
+            "resolution_notes",
+            "resolved_at",
+            "created_at",
+            "updated_at",
+        ]

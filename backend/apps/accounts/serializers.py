@@ -62,7 +62,19 @@ class UserSummarySerializer(serializers.ModelSerializer):
             "last_login",
             "created_at",
         ]
-        read_only_fields = ["id", "email", "is_active", "last_login", "created_at"]
+        read_only_fields = [
+            "id",
+            "email",
+            "is_active",
+            "must_change_password",
+            "two_factor_enabled",
+            "role_codes",
+            "permission_codes",
+            "employee_id",
+            "employee_code",
+            "last_login",
+            "created_at",
+        ]
 
     def get_role_codes(self, obj):
         return sorted(obj.role_codes)

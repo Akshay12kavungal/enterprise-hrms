@@ -2,11 +2,12 @@ import csv
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
-from rest_framework import status, views, viewsets
+from rest_framework import mixins, status, views, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from config.security import sanitize_csv_cell
 from apps.accounts.permissions import (
     ROLE_HR_ADMIN,
     ROLE_MANAGER,
@@ -74,7 +75,12 @@ class LeaveBalanceViewSet(viewsets.ReadOnlyModelViewSet):
         return Response({"detail": f"Accrued leave balances for {count} employee-policy pairs."})
 
 
-class LeaveRequestViewSet(viewsets.ModelViewSet):
+class LeaveRequestViewSet(
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.ListModelMixin,
+    viewsets.GenericViewSet,
+):
     serializer_class = LeaveRequestSerializer
     permission_classes = [IsAuthenticated]
     filterset_fields = ["status", "leave_type", "employee"]
@@ -182,9 +188,16 @@ class LeaveReportExportView(views.APIView):
     throttle_scope = "sensitive_export"
 
     def get(self, request):
-        if not request.user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
+        user = request.user
+        if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
             self.permission_denied(request)
         qs = LeaveRequest.objects.select_related("employee", "leave_type").order_by("-start_date")
+        if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN):
+            emp = get_employee_for_user(user)
+            if not emp:
+                qs = qs.none()
+            else:
+                qs = qs.filter(Q(employee=emp) | Q(employee__reporting_manager=emp))
         year = request.query_params.get("year") or timezone.localdate().year
         qs = qs.filter(start_date__year=year)
 
@@ -194,13 +207,13 @@ class LeaveReportExportView(views.APIView):
         writer.writerow(["Employee ID", "Name", "Leave Type", "Start Date", "End Date", "Days", "Status", "HR Override"])
         for req in qs:
             writer.writerow([
-                req.employee.employee_id,
-                req.employee.full_name,
-                req.leave_type.code,
+                sanitize_csv_cell(req.employee.employee_id),
+                sanitize_csv_cell(req.employee.full_name),
+                sanitize_csv_cell(req.leave_type.code),
                 req.start_date.isoformat(),
                 req.end_date.isoformat(),
                 str(req.total_days),
-                req.status,
+                sanitize_csv_cell(req.status),
                 "Yes" if req.is_hr_override else "No",
             ])
         return response

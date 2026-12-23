@@ -61,14 +61,25 @@ export function PayslipPreviewModal({ payslip, onClose, onDownloadPdf }) {
             </div>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-indigo-900 px-5 py-4 text-white dark:bg-indigo-950">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-indigo-900 px-5 py-4 text-white dark:bg-indigo-950">
             <div>
               <p className="text-xs text-indigo-200">Net Take-Home Pay</p>
               <p className="tabular-nums text-2xl font-bold">{formatCurrency(item.net_pay)}</p>
             </div>
-            <Button variant="secondary" size="sm" onClick={() => onDownloadPdf(payslip)}>
-              <Download className="h-3.5 w-3.5" /> Download PDF
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={() => onDownloadPdf(payslip)}>
+                <Download className="h-3.5 w-3.5" /> Download PDF
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onClose}
+                className="border-indigo-300/40 bg-transparent text-white hover:bg-white/10 hover:text-white"
+              >
+                Close
+              </Button>
+            </div>
           </div>
         </div>
       )}

@@ -2,6 +2,7 @@ from decimal import Decimal
 from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from apps.accounts.permissions import (
@@ -59,6 +60,11 @@ class EmployeeSalaryViewSet(viewsets.ModelViewSet):
     filterset_fields = ["employee", "is_active", "structure"]
     search_fields = ["employee__first_name", "employee__last_name", "employee__employee_id"]
 
+    def get_permissions(self):
+        if self.action in ("create", "update", "partial_update", "destroy"):
+            return [IsPayrollAdmin()]
+        return [IsAuthenticated()]
+
     def get_queryset(self):
         user = self.request.user
         qs = EmployeeSalary.objects.select_related("employee", "structure")
@@ -112,9 +118,20 @@ class SalaryAdjustmentViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
         adj = self.get_object()
+        if adj.status != "PENDING":
+            raise ValidationError(f"Only pending adjustments can be approved (current status: {adj.status}).")
         adj.status = "APPROVED"
         adj.approved_by = request.user
         adj.save(update_fields=["status", "approved_by"])
+        log_audit_event(
+            actor=request.user,
+            module="payroll",
+            action="APPROVE",
+            entity_type="SalaryAdjustment",
+            entity_id=adj.id,
+            description=f"Approved {adj.adjustment_type} adjustment ({adj.amount}) for {adj.employee.employee_id}",
+            request=request,
+        )
         return Response(SalaryAdjustmentSerializer(adj).data)
 
 
@@ -123,6 +140,20 @@ class PayrollRunViewSet(viewsets.ModelViewSet):
     serializer_class = PayrollRunSerializer
     permission_classes = [IsPayrollAdmin]
     filterset_fields = ["month", "year", "status"]
+
+    def _ensure_mutable(self, run: PayrollRun):
+        if run.status in ("APPROVED", "LOCKED"):
+            raise ValidationError(
+                f"Cannot modify or delete a payroll run with status '{run.status}'. Reopen it first with a reason."
+            )
+
+    def update(self, request, *args, **kwargs):
+        self._ensure_mutable(self.get_object())
+        return super().update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        self._ensure_mutable(self.get_object())
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=["post"])
     def process(self, request, pk=None):

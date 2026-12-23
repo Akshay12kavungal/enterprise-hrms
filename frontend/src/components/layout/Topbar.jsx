@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, ChevronDown, LogOut, Menu, Moon, Search, Sun, UserCheck } from "lucide-react";
+import { Bell, ChevronDown, LogOut, Menu, Moon, Search, Sparkles, Sun, UserCheck } from "lucide-react";
 import { AvatarInitials } from "../ui";
 
 export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notifications, onMarkAllRead, onLogout }) {
@@ -69,11 +69,21 @@ export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notificati
         </form>
       </div>
 
-      <div ref={dropdownRef} className="flex items-center gap-2">
+      <div ref={dropdownRef} className="flex items-center gap-1.5 sm:gap-2">
+        <button
+          onClick={() => navigate("/ai/assistant")}
+          className="hidden items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 sm:inline-flex dark:border-indigo-800/80 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+          title="Open AI HR Assistant"
+          aria-label="Open AI HR Assistant"
+        >
+          <Sparkles className="h-3.5 w-3.5" /> Ask AI
+        </button>
+
         <button
           onClick={onToggleTheme}
           className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
           title="Toggle light/dark mode"
+          aria-label="Toggle light/dark mode"
         >
           {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>

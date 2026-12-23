@@ -119,6 +119,9 @@ export function ResignationsPage() {
               <h4 className="mb-2 font-semibold">Experience Certificate</h4>
               <p className="whitespace-pre-line text-xs text-slate-600 dark:text-slate-300">{letters.experience_letter}</p>
             </div>
+            <div className="flex justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+              <Button type="button" variant="outline" size="sm" onClick={() => setLetters(null)}>Close</Button>
+            </div>
           </div>
         )}
       </Modal>

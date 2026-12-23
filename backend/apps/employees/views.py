@@ -1,3 +1,4 @@
+from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status, viewsets
@@ -26,6 +27,7 @@ from .serializers import (
     EmployeeSelfUpdateSerializer,
     EmployeeSensitiveProfileSerializer,
     EmploymentHistorySerializer,
+    HRRequestEmployeeSerializer,
     HRRequestSerializer,
 )
 from .services import create_employee_with_account, record_employee_change
@@ -114,16 +116,21 @@ class EmployeeViewSet(viewsets.ModelViewSet):
             )
         profile, _ = EmployeeSensitiveProfile.objects.get_or_create(employee=employee)
         if request.method == "GET":
+            reveal = str(request.query_params.get("reveal", "")).lower() in ("1", "true", "yes")
             log_audit_event(
                 actor=request.user,
                 module="employees",
-                action="ACCESS",
+                action="REVEAL" if reveal else "ACCESS",
                 entity_type="EmployeeSensitiveProfile",
                 entity_id=employee.id,
-                description=f"Viewed sensitive profile of {employee.employee_id}",
+                description=(
+                    f"Revealed unmasked sensitive profile of {employee.employee_id}"
+                    if reveal
+                    else f"Viewed masked sensitive profile of {employee.employee_id}"
+                ),
                 request=request,
             )
-            return Response(EmployeeSensitiveProfileSerializer(profile).data)
+            return Response(EmployeeSensitiveProfileSerializer(profile, context={"reveal": reveal}).data)
 
         # Only Super Admin, Payroll Admin, HR Admin can edit sensitive KYC/bank
         if not request.user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN):
@@ -165,6 +172,20 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         doc = serializer.save(employee=employee, uploaded_by=request.user)
         return Response(EmployeeDocumentSerializer(doc).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"], url_path=r"documents/(?P<doc_id>\d+)/download")
+    def download_document(self, request, pk=None, doc_id=None):
+        employee = self.get_object()
+        if not _is_self_or_hr(request.user, employee):
+            self.permission_denied(request, message="Access denied to employee documents.")
+        doc = get_object_or_404(EmployeeDocument, id=doc_id, employee=employee)
+        if not doc.file:
+            return Response({"detail": "No file attached to this document."}, status=status.HTTP_404_NOT_FOUND)
+        return FileResponse(
+            doc.file.open("rb"),
+            as_attachment=True,
+            filename=doc.file.name.split("/")[-1],
+        )
 
     @action(detail=True, methods=["post"], url_path=r"documents/(?P<doc_id>\d+)/verify")
     def verify_document(self, request, pk=None, doc_id=None):
@@ -211,6 +232,11 @@ class HRRequestViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     filterset_fields = ["status", "category", "priority", "employee"]
     search_fields = ["title", "description"]
+
+    def get_serializer_class(self):
+        if self.request.user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN):
+            return HRRequestSerializer
+        return HRRequestEmployeeSerializer
 
     def get_queryset(self):
         user = self.request.user

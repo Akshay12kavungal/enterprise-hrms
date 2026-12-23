@@ -7,6 +7,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from config.security import sanitize_csv_cell
 from apps.accounts.permissions import (
     ROLE_HR_ADMIN,
     ROLE_MANAGER,
@@ -315,12 +316,12 @@ class AttendanceExportView(views.APIView):
         )
         for rec in qs:
             writer.writerow([
-                rec.employee.employee_id,
-                rec.employee.full_name,
-                rec.employee.department.name if rec.employee.department else "",
+                sanitize_csv_cell(rec.employee.employee_id),
+                sanitize_csv_cell(rec.employee.full_name),
+                sanitize_csv_cell(rec.employee.department.name if rec.employee.department else ""),
                 rec.date.isoformat(),
-                rec.work_mode,
-                rec.status,
+                sanitize_csv_cell(rec.work_mode),
+                sanitize_csv_cell(rec.status),
                 str(rec.working_hours),
                 rec.late_minutes,
                 rec.early_departure_minutes,

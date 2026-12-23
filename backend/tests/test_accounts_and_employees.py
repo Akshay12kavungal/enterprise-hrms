@@ -55,10 +55,25 @@ def test_employee_sensitive_data_and_document_protection(role_users, seed_base):
     )
     assert res_hr.status_code == 200
 
-    # Self can view own sensitive profile
+    # Self sees masked sensitive profile by default; reveal=true returns full values (audited)
     res_self = auth_client(emp.user).get(f"/api/v1/employees/{emp.id}/sensitive/")
     assert res_self.status_code == 200
-    assert res_self.data["pan_number"] == "ABCDE9999K"
+    assert res_self.data["pan_number"] == "******999K"
+    assert res_self.data["bank_account_number"] == "******7890"
+
+    res_reveal = auth_client(emp.user).get(f"/api/v1/employees/{emp.id}/sensitive/?reveal=true")
+    assert res_reveal.status_code == 200
+    assert res_reveal.data["pan_number"] == "ABCDE9999K"
+    assert res_reveal.data["bank_account_number"] == "1234567890"
+
+    # PATCHing masked placeholders does not overwrite stored values
+    auth_client(payroll.user).patch(
+        f"/api/v1/employees/{emp.id}/sensitive/",
+        {"pan_number": "******999K", "bank_name": "HDFC"},
+    )
+    res_after = auth_client(emp.user).get(f"/api/v1/employees/{emp.id}/sensitive/?reveal=true")
+    assert res_after.data["pan_number"] == "ABCDE9999K"
+    assert res_after.data["bank_name"] == "HDFC"
 
     # Manager and Peer CANNOT view sensitive profile or documents
     assert auth_client(mgr.user).get(f"/api/v1/employees/{emp.id}/sensitive/").status_code == 403

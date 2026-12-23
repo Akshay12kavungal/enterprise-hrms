@@ -889,6 +889,88 @@ def tool_get_department_statistics(user, args: dict) -> dict:
     }
 
 
+def tool_get_daily_attendance_status(user, args: dict) -> dict:
+    if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER):
+        raise PermissionDenied("Daily employee attendance status is restricted to Managers, HR Admins, and Super Admins.")
+
+    today = timezone.localdate()
+    date_str = (args.get("date") or "").strip()
+    target_date = date.fromisoformat(date_str) if date_str else today
+    is_org_admin = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN)
+
+    emp_qs = Employee.objects.filter(
+        status__in=["ACTIVE", "PROBATION", "NOTICE_PERIOD"],
+        joining_date__lte=target_date,
+    ).select_related("department")
+    if not is_org_admin:
+        mgr_emp = _require_employee(user)
+        emp_qs = emp_qs.filter(reporting_manager=mgr_emp)
+
+    records = AttendanceRecord.objects.filter(
+        date=target_date, employee__in=emp_qs
+    ).select_related("employee", "employee__department")
+    rec_by_emp = {r.employee_id: r for r in records}
+
+    def _fmt(e):
+        return {
+            "employee_id": e.employee_id,
+            "name": e.full_name,
+            "department": e.department.name if e.department else "—",
+        }
+
+    absent, on_leave, present, wfh, half_day, late, not_marked = [], [], [], [], [], [], []
+    for e in emp_qs.order_by("first_name", "last_name"):
+        rec = rec_by_emp.get(e.id)
+        if not rec:
+            not_marked.append(_fmt(e))
+            continue
+        if rec.is_late:
+            late.append({**_fmt(e), "late_minutes": rec.late_minutes})
+        if rec.status == "ABSENT":
+            absent.append(_fmt(e))
+        elif rec.status == "ON_LEAVE":
+            on_leave.append(_fmt(e))
+        elif rec.status == "PRESENT":
+            present.append(_fmt(e))
+        elif rec.status == "WFH":
+            wfh.append(_fmt(e))
+        elif rec.status == "HALF_DAY":
+            half_day.append(_fmt(e))
+
+    chart_data = {
+        "type": "bar",
+        "title": f"Daily Attendance ({target_date.isoformat()})",
+        "xKey": "status",
+        "series": [{"key": "count", "name": "Employees", "color": "#4f46e5"}],
+        "data": [
+            {"status": "Present", "count": len(present)},
+            {"status": "WFH", "count": len(wfh)},
+            {"status": "On Leave", "count": len(on_leave)},
+            {"status": "Absent", "count": len(absent)},
+            {"status": "Not Marked", "count": len(not_marked)},
+        ],
+    }
+    return {
+        "data": {
+            "date": target_date.isoformat(),
+            "scope": "organization" if is_org_admin else "direct_reports",
+            "total_employees": emp_qs.count(),
+            "present_count": len(present),
+            "wfh_count": len(wfh),
+            "half_day_count": len(half_day),
+            "on_leave_count": len(on_leave),
+            "absent_count": len(absent),
+            "late_count": len(late),
+            "not_marked_count": len(not_marked),
+            "absent": absent[:25],
+            "on_leave": on_leave[:25],
+            "late": late[:25],
+            "not_marked": not_marked[:25],
+        },
+        "chart_data": chart_data,
+    }
+
+
 def tool_get_attendance_analytics(user, args: dict) -> dict:
     if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER):
         raise PermissionDenied("Not authorized for attendance analytics.")
@@ -1209,6 +1291,17 @@ TOOL_SPECS = [
         "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER],
         "description": "Get active employee counts, department-wise headcount, and joiners this month (HR/Super Admin) or direct report summary (Manager).",
         "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "get_daily_attendance_status",
+        "fn": tool_get_daily_attendance_status,
+        "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER],
+        "description": "Get who is absent, on leave, present, WFH, late, or not checked in for a specific day (defaults to today). Scoped to direct reports for Managers and org-wide for HR/Super Admin.",
+        "parameters": {
+            "type": "object",
+            "properties": {"date": {"type": "string", "description": "YYYY-MM-DD (defaults to today)."}},
+            "required": [],
+        },
     },
     {
         "name": "get_attendance_analytics",

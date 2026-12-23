@@ -1,6 +1,6 @@
 from django.db.models import Q
 from django.utils import timezone
-from rest_framework import viewsets
+from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -15,6 +15,7 @@ from apps.accounts.permissions import (
     get_employee_for_user,
     is_manager_of_employee,
 )
+from apps.audit.services import log_audit_event
 from apps.organization.models import CompanySettings
 from .models import (
     ExitChecklistItem,
@@ -31,7 +32,12 @@ from .serializers import (
 from .services import complete_employee_exit, hr_approve_resignation
 
 
-class ResignationViewSet(viewsets.ModelViewSet):
+class ResignationViewSet(
+    mixins.CreateModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.ListModelMixin,
+    viewsets.GenericViewSet,
+):
     serializer_class = ResignationSerializer
     permission_classes = [IsAuthenticated]
     filterset_fields = ["status", "employee"]
@@ -96,9 +102,22 @@ class ResignationViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"])
     def letters(self, request, pk=None):
         res = self.get_object()
+        if res.status not in ("HR_APPROVED", "COMPLETED"):
+            raise ValidationError(
+                "Relieving and experience letters can only be generated after HR approval or exit completion."
+            )
         company = CompanySettings.get_solo()
         emp = res.employee
         lwd = res.approved_last_working_day or res.proposed_last_working_day
+        log_audit_event(
+            actor=request.user,
+            module="offboarding",
+            action="ACCESS",
+            entity_type="Resignation",
+            entity_id=res.id,
+            description=f"Generated relieving and experience letters for {emp.employee_id}",
+            request=request,
+        )
         return Response(
             {
                 "employee_id": emp.employee_id,

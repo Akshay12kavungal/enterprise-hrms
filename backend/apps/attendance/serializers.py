@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import AttendanceCorrectionRequest, AttendanceRecord, WFHRequest
+from .services import parse_attendance_sessions
 
 
 class AttendanceRecordSerializer(serializers.ModelSerializer):
@@ -7,6 +8,10 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
     employee_code = serializers.CharField(source="employee.employee_id", read_only=True)
     department_name = serializers.CharField(source="employee.department.name", read_only=True, default="")
     shift_name = serializers.CharField(source="shift.name", read_only=True, default="")
+    sessions = serializers.SerializerMethodField()
+    break_minutes = serializers.SerializerMethodField()
+    break_count = serializers.SerializerMethodField()
+    notes = serializers.SerializerMethodField()
 
     class Meta:
         model = AttendanceRecord
@@ -23,6 +28,9 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
             "check_in",
             "check_out",
             "working_hours",
+            "break_minutes",
+            "break_count",
+            "sessions",
             "status",
             "is_late",
             "late_minutes",
@@ -34,6 +42,25 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["created_at", "approved_by"]
+
+    def _parsed(self, obj):
+        cache = getattr(obj, "_parsed_sessions_cache", None)
+        if cache is None:
+            cache = parse_attendance_sessions(obj)
+            obj._parsed_sessions_cache = cache
+        return cache
+
+    def get_sessions(self, obj):
+        return self._parsed(obj)["sessions"]
+
+    def get_break_minutes(self, obj):
+        return self._parsed(obj)["break_minutes"]
+
+    def get_break_count(self, obj):
+        return self._parsed(obj)["break_count"]
+
+    def get_notes(self, obj):
+        return self._parsed(obj)["clean_notes"]
 
 
 class CheckInSerializer(serializers.Serializer):

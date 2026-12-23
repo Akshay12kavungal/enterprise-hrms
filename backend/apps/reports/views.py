@@ -8,6 +8,7 @@ from openpyxl import Workbook
 from rest_framework import views
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from config.security import sanitize_csv_cell
 from apps.accounts.permissions import (
     ROLE_HR_ADMIN,
     ROLE_MANAGER,
@@ -225,6 +226,8 @@ class DashboardSummaryView(views.APIView):
                     "work_mode": today_att.work_mode if today_att else None,
                     "check_in": today_att.check_in.isoformat() if (today_att and today_att.check_in) else None,
                     "check_out": today_att.check_out.isoformat() if (today_att and today_att.check_out) else None,
+                    "working_hours": float(today_att.working_hours) if today_att else 0.0,
+                    "early_departure": bool(today_att and today_att.early_departure),
                 },
                 "monthly_attendance_summary": {
                     "present": month_records.filter(status__in=["PRESENT", "WFH"]).count(),
@@ -249,42 +252,93 @@ class AnalyticsReportView(views.APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
+        user = request.user
+        if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
             self.permission_denied(request)
 
         today = timezone.localdate()
-        dept_counts = list(
-            Department.objects.annotate(employees=Count("employees")).values("name", "employees")
+        is_org_wide = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN)
+        emp = get_employee_for_user(user)
+        team_ids = (
+            list(
+                Employee.objects.filter(reporting_manager=emp).values_list("id", flat=True)
+            )
+            + ([emp.id] if emp else [])
+            if not is_org_wide and emp
+            else []
         )
-        attendance_breakdown = list(
-            AttendanceRecord.objects.filter(date__year=today.year, date__month=today.month)
-            .values("status")
-            .annotate(count=Count("id"))
-        )
-        leave_utilization = list(
-            LeaveRequest.objects.filter(status="APPROVED", start_date__year=today.year)
-            .values("leave_type__name", "leave_type__code")
-            .annotate(days=Sum("total_days"), requests=Count("id"))
-        )
-        payroll_summaries = list(
-            PayrollRun.objects.order_by("-year", "-month").values(
-                "title", "month", "year", "status", "total_gross", "total_deductions", "total_net", "employee_count"
-            )[:12]
-        )
-        recruitment_pipeline = list(
-            Candidate.objects.values("stage").annotate(count=Count("id"))
-        )
-        open_jobs_count = JobOpening.objects.filter(status="OPEN").count()
-        performance_status = list(
-            PerformanceReview.objects.values("status").annotate(count=Count("id"))
-        )
-        asset_status = list(
-            Asset.objects.values("status").annotate(count=Count("id"))
-        )
-        timesheet_summary = list(
-            Timesheet.objects.filter(status="APPROVED")
-            .values("project__name", "is_billable")
-            .annotate(total_hours=Sum("hours"))
+
+        if is_org_wide:
+            dept_counts = list(
+                Department.objects.annotate(employees=Count("employees")).values("name", "employees")
+            )
+            attendance_breakdown = list(
+                AttendanceRecord.objects.filter(date__year=today.year, date__month=today.month)
+                .values("status")
+                .annotate(count=Count("id"))
+            )
+            leave_utilization = list(
+                LeaveRequest.objects.filter(status="APPROVED", start_date__year=today.year)
+                .values("leave_type__name", "leave_type__code")
+                .annotate(days=Sum("total_days"), requests=Count("id"))
+            )
+            recruitment_pipeline = list(
+                Candidate.objects.values("stage").annotate(count=Count("id"))
+            )
+            open_jobs_count = JobOpening.objects.filter(status="OPEN").count()
+            performance_status = list(
+                PerformanceReview.objects.values("status").annotate(count=Count("id"))
+            )
+            asset_status = list(
+                Asset.objects.values("status").annotate(count=Count("id"))
+            )
+            timesheet_summary = list(
+                Timesheet.objects.filter(status="APPROVED")
+                .values("project__name", "is_billable")
+                .annotate(total_hours=Sum("hours"))
+            )
+        else:
+            dept_counts = list(
+                Department.objects.filter(employees__id__in=team_ids)
+                .annotate(employees=Count("employees", distinct=True))
+                .values("name", "employees")
+            )
+            attendance_breakdown = list(
+                AttendanceRecord.objects.filter(
+                    employee_id__in=team_ids, date__year=today.year, date__month=today.month
+                )
+                .values("status")
+                .annotate(count=Count("id"))
+            )
+            leave_utilization = list(
+                LeaveRequest.objects.filter(
+                    employee_id__in=team_ids, status="APPROVED", start_date__year=today.year
+                )
+                .values("leave_type__name", "leave_type__code")
+                .annotate(days=Sum("total_days"), requests=Count("id"))
+            )
+            recruitment_pipeline = []
+            open_jobs_count = 0
+            performance_status = list(
+                PerformanceReview.objects.filter(employee_id__in=team_ids)
+                .values("status")
+                .annotate(count=Count("id"))
+            )
+            asset_status = []
+            timesheet_summary = list(
+                Timesheet.objects.filter(employee_id__in=team_ids, status="APPROVED")
+                .values("project__name", "is_billable")
+                .annotate(total_hours=Sum("hours"))
+            )
+
+        payroll_summaries = (
+            list(
+                PayrollRun.objects.order_by("-year", "-month").values(
+                    "title", "month", "year", "status", "total_gross", "total_deductions", "total_net", "employee_count"
+                )[:12]
+            )
+            if user.has_role(ROLE_SUPER_ADMIN, ROLE_PAYROLL_ADMIN)
+            else []
         )
 
         return Response(
@@ -307,11 +361,18 @@ class ReportExportView(views.APIView):
     throttle_scope = "sensitive_export"
 
     def get(self, request, report_type: str):
-        if not request.user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
+        user = request.user
+        if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN, ROLE_MANAGER):
             self.permission_denied(request)
 
+        if report_type == "payroll" and not user.has_role(ROLE_SUPER_ADMIN, ROLE_PAYROLL_ADMIN):
+            self.permission_denied(request, message="Only Payroll Admin or Super Admin can export payroll reports.")
+
+        if report_type == "assets" and not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN):
+            self.permission_denied(request, message="Only HR/Admin can export company-wide asset reports.")
+
         fmt = request.query_params.get("format", "csv").lower()
-        headers, rows = self._build_dataset(report_type)
+        headers, rows = self._build_dataset(report_type, user=user)
 
         if fmt == "xlsx":
             wb = Workbook()
@@ -319,7 +380,7 @@ class ReportExportView(views.APIView):
             ws.title = report_type.capitalize()[:30]
             ws.append(headers)
             for row in rows:
-                ws.append(row)
+                ws.append([sanitize_csv_cell(cell) for cell in row])
             buf = io.BytesIO()
             wb.save(buf)
             response = HttpResponse(
@@ -334,11 +395,17 @@ class ReportExportView(views.APIView):
         writer = csv.writer(response)
         writer.writerow(headers)
         for row in rows:
-            writer.writerow(row)
+            writer.writerow([sanitize_csv_cell(cell) for cell in row])
         return response
 
-    def _build_dataset(self, report_type: str):
+    def _build_dataset(self, report_type: str, user):
+        is_org_wide = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_PAYROLL_ADMIN)
+        emp = get_employee_for_user(user)
+
         if report_type == "employees":
+            qs = Employee.objects.select_related("department", "designation", "work_location").all()
+            if not is_org_wide:
+                qs = qs.filter(reporting_manager=emp) if emp else qs.none()
             headers = ["Employee ID", "Name", "Email", "Department", "Designation", "Location", "Type", "Status", "Joining Date"]
             rows = [
                 [
@@ -352,7 +419,7 @@ class ReportExportView(views.APIView):
                     e.status,
                     e.joining_date.isoformat(),
                 ]
-                for e in Employee.objects.select_related("department", "designation", "work_location").all()
+                for e in qs
             ]
             return headers, rows
 
@@ -381,6 +448,9 @@ class ReportExportView(views.APIView):
             return headers, rows
 
         if report_type == "timesheets":
+            qs = Timesheet.objects.select_related("employee", "project").all()
+            if not is_org_wide:
+                qs = qs.filter(employee__reporting_manager=emp) if emp else qs.none()
             headers = ["Date", "Employee", "Project", "Hours", "Billable", "Status", "Summary"]
             rows = [
                 [
@@ -392,11 +462,14 @@ class ReportExportView(views.APIView):
                     t.status,
                     t.task_summary,
                 ]
-                for t in Timesheet.objects.select_related("employee", "project").all()
+                for t in qs
             ]
             return headers, rows
 
         # Default leave utilization
+        qs = LeaveRequest.objects.select_related("employee", "leave_type").all()
+        if not is_org_wide:
+            qs = qs.filter(employee__reporting_manager=emp) if emp else qs.none()
         headers = ["Employee ID", "Employee", "Leave Type", "Start Date", "End Date", "Days", "Status"]
         rows = [
             [
@@ -408,6 +481,6 @@ class ReportExportView(views.APIView):
                 float(lr.total_days),
                 lr.status,
             ]
-            for lr in LeaveRequest.objects.select_related("employee", "leave_type").all()
+            for lr in qs
         ]
         return headers, rows

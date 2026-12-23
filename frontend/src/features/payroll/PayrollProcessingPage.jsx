@@ -116,6 +116,9 @@ export function PayrollProcessingPage() {
             { key: "net_pay", header: "Net Pay", render: (i) => <span className="tabular-nums font-semibold">{formatCurrency(i.net_pay)}</span> },
           ]}
         />
+        <div className="mt-4 flex justify-end border-t border-slate-100 pt-3 dark:border-slate-800">
+          <Button type="button" variant="outline" size="sm" onClick={() => setSelectedRun(null)}>Close</Button>
+        </div>
       </Modal>
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create Monthly Payroll Run">

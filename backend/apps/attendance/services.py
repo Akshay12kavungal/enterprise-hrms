@@ -1,3 +1,5 @@
+import json
+import re
 from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
@@ -7,6 +9,84 @@ from apps.audit.services import log_audit_event
 from apps.employees.models import Employee
 from apps.organization.models import Shift
 from .models import AttendanceCorrectionRequest, AttendanceRecord, WFHRequest
+
+_SESSIONS_RE = re.compile(r"\n?__sessions__=(\[.*?\])\s*$", re.DOTALL)
+
+
+def parse_attendance_sessions(record: AttendanceRecord) -> dict:
+    """
+    Extract punch sessions and compute break & worked totals from AttendanceRecord.
+    Falls back cleanly to [record.check_in -> record.check_out] for older records.
+    """
+    raw_notes = record.notes or ""
+    match = _SESSIONS_RE.search(raw_notes)
+    raw_sessions = []
+    clean_notes = raw_notes
+    if match:
+        clean_notes = raw_notes[: match.start()].strip()
+        try:
+            raw_sessions = json.loads(match.group(1))
+        except Exception:
+            raw_sessions = []
+
+    if not raw_sessions and record.check_in:
+        raw_sessions = [
+            {
+                "in": record.check_in.isoformat(),
+                "out": record.check_out.isoformat() if record.check_out else None,
+            }
+        ]
+
+    sessions = []
+    total_worked_min = 0
+    total_break_min = 0
+    break_count = 0
+    prev_out_dt = None
+
+    for item in raw_sessions:
+        in_str = item.get("in")
+        out_str = item.get("out")
+        if not in_str:
+            continue
+        try:
+            in_dt = datetime.fromisoformat(in_str)
+            out_dt = datetime.fromisoformat(out_str) if out_str else None
+        except ValueError:
+            continue
+
+        if prev_out_dt and in_dt > prev_out_dt:
+            gap_min = int((in_dt - prev_out_dt).total_seconds() // 60)
+            if gap_min >= 0:
+                total_break_min += gap_min
+                break_count += 1
+
+        dur_min = None
+        if out_dt and out_dt >= in_dt:
+            dur_min = int((out_dt - in_dt).total_seconds() // 60)
+            total_worked_min += dur_min
+        prev_out_dt = out_dt
+
+        sessions.append({
+            "check_in": in_str,
+            "check_out": out_str,
+            "duration_minutes": dur_min,
+        })
+
+    return {
+        "sessions": sessions,
+        "break_minutes": total_break_min,
+        "break_count": break_count,
+        "worked_minutes": total_worked_min,
+        "clean_notes": clean_notes,
+    }
+
+
+def _dump_notes_with_sessions(clean_notes: str, raw_sessions: list[dict]) -> str:
+    payload = json.dumps(raw_sessions)
+    base = (clean_notes or "").strip()
+    if base:
+        return f"{base}\n__sessions__={payload}"
+    return f"__sessions__={payload}"
 
 
 def _get_effective_shift(employee: Employee):
@@ -91,10 +171,29 @@ def perform_check_in(
     now = check_in_dt or timezone.now()
     today = timezone.localdate(now) if timezone.is_aware(now) else now.date()
     existing = AttendanceRecord.objects.filter(employee=employee, date=today).first()
-    if existing and existing.check_in:
-        raise ValidationError("You have already checked in for today.")
+    if existing and existing.check_in and not existing.check_out:
+        raise ValidationError("You are already checked in for today.")
 
     shift = _get_effective_shift(employee)
+
+    # Allow resuming work after a break / early check-out
+    if existing and existing.check_in and existing.check_out:
+        tz = timezone.get_current_timezone()
+        local_resume = timezone.localtime(now, tz) if timezone.is_aware(now) else now
+        parsed = parse_attendance_sessions(existing)
+        raw_sessions = [{"in": s["check_in"], "out": s["check_out"]} for s in parsed["sessions"]]
+        raw_sessions.append({"in": now.isoformat(), "out": None})
+        resume_note = f"Resumed from break at {local_resume.strftime('%H:%M')}"
+        merged_notes = f"{parsed['clean_notes']}\n{resume_note}".strip()
+        existing.work_mode = work_mode
+        existing.check_out = None
+        existing.early_departure = False
+        existing.early_departure_minutes = 0
+        existing.status = "WFH" if work_mode == "WFH" else "PRESENT"
+        existing.notes = _dump_notes_with_sessions(merged_notes, raw_sessions)
+        existing.save()
+        return existing
+
     metrics = calculate_attendance_metrics(
         attendance_date=today,
         check_in=now,
@@ -102,6 +201,8 @@ def perform_check_in(
         shift=shift,
         work_mode=work_mode,
     )
+    initial_sessions = [{"in": now.isoformat(), "out": None}]
+    stored_notes = _dump_notes_with_sessions(notes, initial_sessions)
     if existing:
         existing.shift = shift
         existing.work_mode = work_mode
@@ -109,8 +210,7 @@ def perform_check_in(
         existing.status = metrics["status"]
         existing.is_late = metrics["is_late"]
         existing.late_minutes = metrics["late_minutes"]
-        if notes:
-            existing.notes = notes
+        existing.notes = stored_notes
         existing.save()
         return existing
 
@@ -123,7 +223,7 @@ def perform_check_in(
         status=metrics["status"],
         is_late=metrics["is_late"],
         late_minutes=metrics["late_minutes"],
-        notes=notes,
+        notes=stored_notes,
     )
 
 
@@ -142,6 +242,23 @@ def perform_check_out(
     if record.check_out:
         raise ValidationError("You have already checked out for today.")
 
+    parsed = parse_attendance_sessions(record)
+    raw_sessions = [{"in": s["check_in"], "out": s["check_out"]} for s in parsed["sessions"]]
+    if raw_sessions and raw_sessions[-1]["out"] is None:
+        raw_sessions[-1]["out"] = now.isoformat()
+    else:
+        raw_sessions.append({"in": record.check_in.isoformat(), "out": now.isoformat()})
+
+    # Calculate true worked hours across all sessions (excluding break gaps)
+    worked_seconds = 0.0
+    for s in raw_sessions:
+        if s.get("in") and s.get("out"):
+            s_in = datetime.fromisoformat(s["in"])
+            s_out = datetime.fromisoformat(s["out"])
+            if s_out > s_in:
+                worked_seconds += (s_out - s_in).total_seconds()
+    actual_hours = Decimal(str(worked_seconds / 3600)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
     shift = record.shift or _get_effective_shift(employee)
     metrics = calculate_attendance_metrics(
         attendance_date=today,
@@ -151,12 +268,12 @@ def perform_check_out(
         work_mode=record.work_mode,
     )
     record.check_out = now
-    record.working_hours = metrics["working_hours"]
+    record.working_hours = max(actual_hours, Decimal("0.00"))
     record.early_departure = metrics["early_departure"]
     record.early_departure_minutes = metrics["early_departure_minutes"]
     record.status = metrics["status"]
-    if notes:
-        record.notes = f"{record.notes}\n{notes}".strip()
+    merged_notes = f"{parsed['clean_notes']}\n{notes}".strip() if notes else parsed["clean_notes"]
+    record.notes = _dump_notes_with_sessions(merged_notes, raw_sessions)
     record.save()
     return record
 

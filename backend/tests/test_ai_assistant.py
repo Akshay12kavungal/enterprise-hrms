@@ -136,7 +136,8 @@ def test_attendance_summary_tool(role_users):
 
 
 @pytest.mark.django_db
-def test_rag_document_rbac_and_retrieval(role_users):
+def test_rag_document_rbac_and_retrieval(role_users, settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path / "media")
     # Upload restricted doc visible only to HR_ADMIN
     secret_doc = KnowledgeDocument.objects.create(
         title="Confidential HR Compensation Playbook",

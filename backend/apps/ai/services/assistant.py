@@ -180,6 +180,23 @@ def _classify_intent(text: str) -> tuple[str, dict]:
     if any(k in q for k in ("attendance statistics", "monthly attendance statistics", "org attendance")):
         return "attendance_analytics", {"year": target_year, "month": target_month}
 
+    # Check daily team/org absence & attendance queries before personal monthly summary
+    # (also catches common typos like "toady", "empolee", "absents")
+    asks_today = any(k in q for k in ("today", "toady", "yesterday", "daily"))
+    asks_people = any(k in q for k in ("who ", "employee", "employees", "empolee", "staff", "team", "everyone", "all ", "absent", "absents"))
+    if (
+        (asks_today and asks_people and any(k in q for k in ("absent", "absents", "leave", "attendance", "present", "check-in", "checked in", "late", "wfh")))
+        or any(k in q for k in ("who is absent", "who's absent", "who is on leave", "who's on leave", "employee absent", "employees absent", "empolee absent", "absent employees", "daily attendance", "not checked in"))
+    ):
+        dates = re.findall(r"\d{4}-\d{2}-\d{2}", q)
+        if dates:
+            target_date_str = dates[0]
+        elif "yesterday" in q:
+            target_date_str = (today - timedelta(days=1)).isoformat()
+        else:
+            target_date_str = today.isoformat()
+        return "daily_attendance", {"date": target_date_str}
+
     if any(k in q for k in ("department-wise leave", "leave usage", "leave analytics")):
         return "leave_analytics", {"year": target_year}
 
@@ -395,6 +412,31 @@ def _format_fallback_response(intent: str, tool_result: dict, user_message: str)
         ]
         for d in depts:
             lines.append(f"| {d['name']} | `{d['code']}` | {d['active_count']} |")
+        return "\n".join(lines)
+
+    if intent == "daily_attendance":
+        lines = [
+            f"### Daily Attendance Status — {data.get('date')} ({data.get('scope')})\n",
+            "| Status | Count |",
+            "|---|---:|",
+            f"| Total Active Employees | {data.get('total_employees', 0)} |",
+            f"| Present | {data.get('present_count', 0)} |",
+            f"| WFH | {data.get('wfh_count', 0)} |",
+            f"| Half Day | {data.get('half_day_count', 0)} |",
+            f"| On Leave | {data.get('on_leave_count', 0)} |",
+            f"| **Absent** | **{data.get('absent_count', 0)}** |",
+            f"| Late Check-ins | {data.get('late_count', 0)} |",
+            f"| Not Marked / No Check-in | {data.get('not_marked_count', 0)} |",
+        ]
+        if data.get("absent"):
+            lines.append("\n**Absent:** " + ", ".join(f"{e['name']} (`{e['employee_id']}`)" for e in data["absent"]))
+        if data.get("on_leave"):
+            lines.append("\n**On Leave:** " + ", ".join(f"{e['name']} (`{e['employee_id']}`)" for e in data["on_leave"]))
+        if data.get("not_marked"):
+            shown = data["not_marked"][:15]
+            lines.append("\n**Not Marked Yet:** " + ", ".join(f"{e['name']} (`{e['employee_id']}`)" for e in shown))
+        if data.get("late"):
+            lines.append("\n**Late Check-ins:** " + ", ".join(f"{e['name']} ({e['late_minutes']}m)" for e in data["late"]))
         return "\n".join(lines)
 
     if intent == "attendance_analytics":
@@ -664,6 +706,7 @@ _INTENT_TO_TOOL = {
     "recruitment": "get_recruitment_summary",
     "onboarding_offboarding_summary": "get_onboarding_offboarding_summary",
     "department_stats": "get_department_statistics",
+    "daily_attendance": "get_daily_attendance_status",
     "attendance_analytics": "get_attendance_analytics",
     "leave_analytics": "get_leave_analytics",
     "payroll_analytics": "get_payroll_analytics",

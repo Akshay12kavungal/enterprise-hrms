@@ -41,6 +41,27 @@
   background-image: radial-gradient(rgba(148, 163, 184, 0.1) 1px, transparent 1px);
 }
 
+/* Subtle enter animation for route changes & modals */
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-in {
+  animation: pageFadeIn 0.22s ease-out backwards;
+}
+
+::selection {
+  background: rgba(79, 70, 229, 0.18);
+  color: inherit;
+}
+
 /* Subtle enterprise scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
