@@ -2,7 +2,7 @@ import json
 import logging
 import re
 import time
-from datetime import date, timedelta
+from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -318,7 +318,7 @@ def _format_fallback_response(intent: str, tool_result: dict, user_message: str)
             return "\n".join(lines)
         depts = data.get("departments") or []
         lines = [
-            f"### Organization Headcount\n",
+            "### Organization Headcount\n",
             f"- **Active Employees:** {data.get('total_active_employees')}",
             f"- **Joined This Month:** {data.get('joined_this_month')}\n",
             "| Department | Code | Active Employees |",
