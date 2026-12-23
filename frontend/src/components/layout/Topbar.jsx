@@ -8,6 +8,7 @@ export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notificati
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const searchInputRef = useRef(null);
+  const dropdownRef = useRef(null);
   const navigate = useNavigate();
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
@@ -18,9 +19,23 @@ export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notificati
         e.preventDefault();
         searchInputRef.current?.focus();
       }
+      if (e.key === "Escape") {
+        setNotifOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    const onMouseDown = (e) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+        setNotifOpen(false);
+        setProfileOpen(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
   }, []);
 
   const handleSearch = (e) => {
@@ -46,7 +61,7 @@ export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notificati
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search employees by name, email, or ID..."
-            className="w-64 rounded-lg border border-slate-200 bg-slate-50/70 py-1.5 pr-14 pl-9 text-sm text-slate-800 placeholder:text-slate-400 transition-colors focus:border-indigo-500 focus:bg-white focus:outline-none md:w-80 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="w-64 rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pr-14 pl-9 text-sm text-slate-800 placeholder:text-slate-400 transition-all focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/15 md:w-80 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
           <kbd className="pointer-events-none absolute top-2 right-2.5 hidden rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-400 md:inline-block dark:border-slate-700 dark:bg-slate-900">
             ⌘K
@@ -54,7 +69,7 @@ export function Topbar({ user, dark, onToggleTheme, onOpenMobileMenu, notificati
         </form>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div ref={dropdownRef} className="flex items-center gap-2">
         <button
           onClick={onToggleTheme}
           className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"

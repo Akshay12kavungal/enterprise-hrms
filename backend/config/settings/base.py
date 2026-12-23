@@ -50,6 +50,7 @@ LOCAL_APPS = [
     "apps.offboarding",
     "apps.notifications",
     "apps.reports",
+    "apps.ai",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -169,6 +170,8 @@ REST_FRAMEWORK = {
         "auth_login": "20/min",
         "password_reset": "10/min",
         "sensitive_export": "30/min",
+        "ai_chat": "30/min",
+        "ai_upload": "10/min",
     },
     "EXCEPTION_HANDLER": "config.exceptions.custom_exception_handler",
     "COERCE_DECIMAL_TO_STRING": False,
@@ -249,3 +252,15 @@ LOGGING = {
         "level": os.getenv("DJANGO_LOG_LEVEL", "INFO"),
     },
 }
+
+# AI Assistant & RAG Settings
+AI_PROVIDER = os.getenv("AI_PROVIDER", "openai")
+AI_API_KEY = os.getenv("AI_API_KEY", "")
+AI_LLM_BASE_URL = os.getenv("AI_LLM_BASE_URL", "")
+AI_LLM_MODEL = os.getenv("AI_LLM_MODEL", "gpt-4o-mini")
+AI_EMBEDDING_MODEL = os.getenv("AI_EMBEDDING_MODEL", "text-embedding-3-small")
+AI_EMBEDDING_DIM = int(os.getenv("AI_EMBEDDING_DIM", "1536"))
+AI_MAX_HISTORY_MESSAGES = int(os.getenv("AI_MAX_HISTORY_MESSAGES", "12"))
+AI_RAG_TOP_K = int(os.getenv("AI_RAG_TOP_K", "5"))
+AI_RAG_MIN_SCORE = float(os.getenv("AI_RAG_MIN_SCORE", "0.25"))
+AI_MOCK_FALLBACK = os.getenv("AI_MOCK_FALLBACK", "True").lower() in ("1", "true", "yes")

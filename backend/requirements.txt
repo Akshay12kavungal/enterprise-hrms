@@ -1,0 +1,28 @@
+# Core Application Dependencies (from requirements/base.txt)
+Django==5.2
+djangorestframework==3.16.0
+djangorestframework-simplejwt==5.5.0
+django-filter==25.1
+django-cors-headers==4.7.0
+drf-spectacular==0.28.0
+psycopg[binary]==3.2.6
+celery==5.5.1
+redis==5.2.1
+django-redis==5.4.0
+python-dotenv==1.1.0
+dj-database-url==2.3.0
+Pillow==11.2.1
+reportlab==4.4.0
+openpyxl==3.1.5
+whitenoise==6.9.0
+
+# Production Server Dependencies (from requirements/prod.txt)
+gunicorn==23.0.0
+uvicorn[standard]==0.34.2
+
+# Development & Testing Dependencies (from requirements/dev.txt)
+pytest==8.3.5
+pytest-django==4.11.1
+factory-boy==3.3.3
+coverage==7.8.0
+ruff==0.11.6

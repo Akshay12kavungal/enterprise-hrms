@@ -33,3 +33,7 @@ STORAGES = {
         "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
     },
 }
+
+# Keep AI tests deterministic & offline
+AI_API_KEY = ""
+AI_MOCK_FALLBACK = True

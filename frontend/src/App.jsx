@@ -44,6 +44,8 @@ import { CompanySettingsPage } from "./features/settings/CompanySettingsPage";
 import { UsersPermissionsPage } from "./features/settings/UsersPermissionsPage";
 import { NotificationsPage } from "./features/settings/NotificationsPage";
 import { AuditLogsPage } from "./features/settings/AuditLogsPage";
+import { AIAssistantPage } from "./features/ai/AIAssistantPage";
+import { KnowledgeDocumentsPage } from "./features/ai/KnowledgeDocumentsPage";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -111,6 +113,9 @@ export function AppRoutes() {
         <Route path="/settings/users" element={<ProtectedRoute roles={["SUPER_ADMIN", "HR_ADMIN"]}><UsersPermissionsPage /></ProtectedRoute>} />
         <Route path="/settings/notifications" element={<NotificationsPage />} />
         <Route path="/settings/audit-logs" element={<ProtectedRoute roles={["SUPER_ADMIN", "HR_ADMIN", "PAYROLL_ADMIN"]}><AuditLogsPage /></ProtectedRoute>} />
+
+        <Route path="/ai/assistant" element={<AIAssistantPage />} />
+        <Route path="/ai/documents" element={<ProtectedRoute roles={["SUPER_ADMIN", "HR_ADMIN"]}><KnowledgeDocumentsPage /></ProtectedRoute>} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -2,17 +2,35 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 
 const ThemeContext = createContext(null);
 
+const getStoredTheme = () => {
+  try {
+    return typeof localStorage?.getItem === "function" && localStorage.getItem("hrms_theme") === "dark";
+  } catch {
+    return false;
+  }
+};
+
+const setStoredTheme = (value) => {
+  try {
+    if (typeof localStorage?.setItem === "function") {
+      localStorage.setItem("hrms_theme", value);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+};
+
 export function ThemeProvider({ children }) {
-  const [dark, setDark] = useState(() => localStorage.getItem("hrms_theme") === "dark");
+  const [dark, setDark] = useState(getStoredTheme);
 
   useEffect(() => {
     const root = document.documentElement;
     if (dark) {
       root.classList.add("dark");
-      localStorage.setItem("hrms_theme", "dark");
+      setStoredTheme("dark");
     } else {
       root.classList.remove("dark");
-      localStorage.setItem("hrms_theme", "light");
+      setStoredTheme("light");
     }
   }, [dark]);
 

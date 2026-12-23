@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Link, Outlet, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Home, X } from "lucide-react";
 import { NAV_GROUPS } from "../../config/navigation";
@@ -8,6 +8,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { api } from "../../lib/api";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
+import { AIChatWidget } from "../../features/ai/AIChatWidget";
 
 export function AppLayout() {
   const { user, logout, hasRole } = useAuth();
@@ -96,9 +97,15 @@ export function AppLayout() {
           onLogout={logout}
         />
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:px-8">
           <div className="mb-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-            <Home className="h-3.5 w-3.5 text-slate-400" />
+            <Link
+              to="/"
+              className="rounded p-0.5 text-slate-400 transition-colors hover:bg-slate-200/60 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              title="Dashboard"
+            >
+              <Home className="h-3.5 w-3.5" />
+            </Link>
             {breadcrumbs.map((b, i) => (
               <React.Fragment key={i}>
                 <span className="text-slate-300 dark:text-slate-700">/</span>
@@ -111,6 +118,7 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+      <AIChatWidget />
     </div>
   );
 }

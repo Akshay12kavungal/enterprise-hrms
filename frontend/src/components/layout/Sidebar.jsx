@@ -8,7 +8,7 @@ export function Sidebar({ company, groups, collapsed, onToggleCollapse, onNaviga
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center justify-between border-b border-slate-200/80 px-4 dark:border-slate-800">
         <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-900 text-xs font-bold tracking-wider text-white shadow-xs dark:bg-indigo-600">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-indigo-900 text-xs font-bold tracking-wider text-white shadow-sm shadow-indigo-900/20">
             {(company?.company_code || "AH").slice(0, 2)}
           </div>
           {!collapsed && (
@@ -49,9 +49,11 @@ export function Sidebar({ company, groups, collapsed, onToggleCollapse, onNaviga
                     end={item.to === "/"}
                     onClick={onNavigate}
                     className={({ isActive }) =>
-                      `group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      `group relative flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all ${
+                        collapsed ? "justify-center" : ""
+                      } ${
                         isActive
-                          ? "bg-indigo-50/90 text-indigo-900 dark:bg-indigo-950/70 dark:text-indigo-200"
+                          ? "bg-indigo-50 text-indigo-900 shadow-2xs ring-1 ring-indigo-200/70 dark:bg-indigo-950/70 dark:text-indigo-200 dark:ring-indigo-800/60"
                           : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100"
                       }`
                     }

@@ -2,6 +2,8 @@ import {
   Award,
   BarChart3,
   Bell,
+  BookOpen,
+  Bot,
   Briefcase,
   Building2,
   Calendar,
@@ -28,6 +30,8 @@ export const NAV_GROUPS = [
     title: null,
     items: [
       { label: "Dashboard", to: "/", icon: LayoutDashboard, roles: null },
+      { label: "AI Assistant", to: "/ai/assistant", icon: Bot, roles: null },
+      { label: "HR Knowledge Base", to: "/ai/documents", icon: BookOpen, roles: ["SUPER_ADMIN", "HR_ADMIN"] },
       { label: "My Profile & Tickets", to: "/self-service", icon: UserCheck, roles: null },
     ],
   },
