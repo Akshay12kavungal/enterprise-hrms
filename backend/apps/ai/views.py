@@ -22,7 +22,7 @@ from .serializers import (
 from .services.assistant import process_chat_message
 from .services.client import get_ai_client
 from .services.rag import get_accessible_documents_qs, ingest_knowledge_document
-from .services.tools import execute_confirmed_action
+from .services.tools import execute_confirmed_action, get_user_capabilities
 from .tasks import process_knowledge_document_task
 
 
@@ -244,6 +244,13 @@ class KnowledgeDocumentDeleteView(views.APIView):
             request=request,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class CapabilitiesView(views.APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(get_user_capabilities(request.user))
 
 
 class MessageFeedbackView(views.APIView):

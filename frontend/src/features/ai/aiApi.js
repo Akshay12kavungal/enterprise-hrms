@@ -3,6 +3,8 @@ import { api } from "../../lib/api";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
 export const aiApi = {
+  getCapabilities: async () => (await api.get("/ai/capabilities/")).data,
+
   listConversations: async () => (await api.get("/ai/conversations/")).data,
   createConversation: async (title = "New Conversation") =>
     (await api.post("/ai/conversations/", { title })).data,

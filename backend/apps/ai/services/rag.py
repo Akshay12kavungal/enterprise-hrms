@@ -1,7 +1,7 @@
 import logging
 import re
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from django.utils import timezone
 from apps.accounts.permissions import ROLE_HR_ADMIN, ROLE_SUPER_ADMIN, get_employee_for_user
 from apps.ai.models import DocumentChunk, KnowledgeDocument
@@ -219,20 +219,30 @@ def get_accessible_documents_qs(user):
 
     emp = get_employee_for_user(user)
     user_dept_id = emp.department_id if emp else None
-    user_roles = user.role_codes
+    user_roles = set(user.role_codes)
 
+    dept_qs = base_qs.filter(
+        models.Q(department__isnull=True) | models.Q(department_id=user_dept_id)
+    ).only("id", "access_roles")
     allowed_ids = []
-    for doc in base_qs.only("id", "access_roles", "department_id"):
-        if doc.department_id and doc.department_id != user_dept_id:
-            continue
+    for doc in dept_qs:
         req_roles = doc.access_roles or []
-        if not req_roles or any(r in user_roles for r in req_roles):
+        if not req_roles or user_roles.intersection(req_roles):
             allowed_ids.append(doc.id)
     return base_qs.filter(id__in=allowed_ids)
 
 
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does",
+    "explain", "for", "from", "give", "how", "in", "is", "it", "me", "my",
+    "of", "on", "or", "our", "please", "show", "tell", "that", "the", "this",
+    "to", "us", "what", "when", "where", "which", "who", "with", "about",
+}
+
+
 def _keyword_overlap_score(query: str, content: str) -> float:
-    q_tokens = {t for t in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
+    tokens = {t for t in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
+    q_tokens = tokens - _STOPWORDS or tokens
     if not q_tokens:
         return 0.0
     c_tokens = set(re.findall(r"[a-z0-9]{2,}", (content or "").lower()))

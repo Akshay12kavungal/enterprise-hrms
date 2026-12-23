@@ -154,5 +154,21 @@ class AIClient:
             yield " ".join(buf)
 
 
+_CLIENT_CACHE: dict[tuple, AIClient] = {}
+
+
 def get_ai_client() -> AIClient:
-    return AIClient()
+    """Return a cached AIClient instance keyed by active AI settings."""
+    key = (
+        getattr(settings, "AI_API_KEY", "") or "",
+        getattr(settings, "AI_LLM_BASE_URL", "") or "",
+        getattr(settings, "AI_LLM_MODEL", "gpt-4o-mini"),
+        getattr(settings, "AI_EMBEDDING_MODEL", "text-embedding-3-small"),
+        int(getattr(settings, "AI_EMBEDDING_DIM", 1536)),
+        bool(getattr(settings, "AI_MOCK_FALLBACK", True)),
+    )
+    client = _CLIENT_CACHE.get(key)
+    if client is None:
+        client = AIClient()
+        _CLIENT_CACHE[key] = client
+    return client

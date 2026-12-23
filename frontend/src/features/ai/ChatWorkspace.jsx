@@ -50,6 +50,12 @@ export function ChatWorkspace({ fullScreen = false, isHR = false }) {
     queryFn: aiApi.listConversations,
   });
 
+  const { data: capabilities } = useQuery({
+    queryKey: ["ai-capabilities"],
+    queryFn: aiApi.getCapabilities,
+    staleTime: 5 * 60 * 1000,
+  });
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streaming]);
@@ -174,9 +180,12 @@ export function ChatWorkspace({ fullScreen = false, isHR = false }) {
     }
   };
 
-  const suggestions = isHR
-    ? [...SUGGESTED_QUESTIONS.slice(0, 3), ...HR_SUGGESTED_QUESTIONS]
-    : SUGGESTED_QUESTIONS;
+  const suggestions =
+    capabilities?.suggested_questions?.length
+      ? capabilities.suggested_questions
+      : isHR
+      ? [...SUGGESTED_QUESTIONS.slice(0, 3), ...HR_SUGGESTED_QUESTIONS]
+      : SUGGESTED_QUESTIONS;
 
   return (
     <div className="flex h-full min-h-0 overflow-hidden bg-white dark:bg-slate-900">

@@ -226,3 +226,85 @@ def test_feedback_endpoint(role_users):
     fb_res = client.post("/api/v1/ai/feedback/", {"message_id": msg_id, "rating": "UP", "comment": "Helpful!"})
     assert fb_res.status_code == status.HTTP_200_OK
     assert fb_res.data["rating"] == "UP"
+
+
+@pytest.mark.django_db
+def test_new_self_service_tools_and_chat_intents(role_users):
+    from apps.assets.models import Asset, AssetAssignment
+    from apps.notifications.models import Notification
+    from apps.performance.models import Goal, PerformanceCycle
+    from apps.projects.models import Project, ProjectAssignment
+    from apps.timesheets.models import Timesheet
+
+    emp = role_users["employee"]
+    today = date.today()
+
+    asset = Asset.objects.create(asset_tag="LAP-001", name="MacBook Pro", category="LAPTOP", serial_number="SN-12345")
+    AssetAssignment.objects.create(asset=asset, employee=emp, assigned_date=today, status="ASSIGNED")
+
+    proj = Project.objects.create(name="HRMS Core", code="PRJ-1", start_date=today, status="ACTIVE")
+    ProjectAssignment.objects.create(project=proj, employee=emp, role_in_project="Engineer", start_date=today)
+    Timesheet.objects.create(
+        employee=emp, project=proj, date=today, hours=Decimal("8.00"), task_summary="Built API", status="APPROVED"
+    )
+
+    cycle = PerformanceCycle.objects.create(name="FY26", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))
+    Goal.objects.create(employee=emp, cycle=cycle, title="Ship AI Assistant", progress_percent=80, status="IN_PROGRESS")
+
+    Notification.objects.create(recipient=emp.user, title="Policy Update", message="New WFH policy posted", is_read=False)
+
+    client = auth_client(emp.user)
+
+    r_assets = client.post("/api/v1/ai/chat/", {"message": "Show my assigned assets"})
+    assert r_assets.status_code == status.HTTP_200_OK
+    assert "LAP-001" in r_assets.data["message"]["content"]
+
+    r_proj = client.post("/api/v1/ai/chat/", {"message": "Which project am I assigned to?"})
+    assert r_proj.status_code == status.HTTP_200_OK
+    assert "HRMS Core" in r_proj.data["message"]["content"]
+
+    r_ts = client.post("/api/v1/ai/chat/", {"message": "Show my timesheets this month"})
+    assert r_ts.status_code == status.HTTP_200_OK
+    assert "8.0" in r_ts.data["message"]["content"]
+
+    r_goals = client.post("/api/v1/ai/chat/", {"message": "Show my performance goals"})
+    assert r_goals.status_code == status.HTTP_200_OK
+    assert "Ship AI Assistant" in r_goals.data["message"]["content"]
+
+    r_notif = client.post("/api/v1/ai/chat/", {"message": "Show my unread notifications"})
+    assert r_notif.status_code == status.HTTP_200_OK
+    assert "Policy Update" in r_notif.data["message"]["content"]
+
+    r_help = client.post("/api/v1/ai/chat/", {"message": "What can you do?"})
+    assert r_help.status_code == status.HTTP_200_OK
+    assert "Assets, Projects & Timesheets" in r_help.data["message"]["content"]
+
+
+@pytest.mark.django_db
+def test_new_role_based_tools_and_capabilities_api(role_users):
+    emp_user = role_users["employee"].user
+    hr_user = role_users["hr"].user
+
+    emp_client = auth_client(emp_user)
+    hr_client = auth_client(hr_user)
+
+    # Capabilities endpoint reflects role differences
+    emp_caps = emp_client.get("/api/v1/ai/capabilities/")
+    hr_caps = hr_client.get("/api/v1/ai/capabilities/")
+    assert emp_caps.status_code == status.HTTP_200_OK
+    assert hr_caps.status_code == status.HTTP_200_OK
+    assert "get_pending_approvals" not in emp_caps.data["authorized_tools"]
+    assert "get_recruitment_summary" not in emp_caps.data["authorized_tools"]
+    assert "get_pending_approvals" in hr_caps.data["authorized_tools"]
+    assert "get_recruitment_summary" in hr_caps.data["authorized_tools"]
+    assert "get_onboarding_offboarding_summary" in hr_caps.data["authorized_tools"]
+
+    # Unauthorized direct tool calls blocked for employee
+    for tool_name in ("get_pending_approvals", "get_recruitment_summary", "get_onboarding_offboarding_summary"):
+        with pytest.raises(PermissionDenied):
+            execute_tool(emp_user, tool_name, {})
+
+    # HR Admin can query all three
+    assert "pending_leave_count" in execute_tool(hr_user, "get_pending_approvals", {})["data"]
+    assert "open_job_count" in execute_tool(hr_user, "get_recruitment_summary", {})["data"]
+    assert "active_onboarding_count" in execute_tool(hr_user, "get_onboarding_offboarding_summary", {})["data"]

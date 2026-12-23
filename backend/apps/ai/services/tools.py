@@ -10,14 +10,22 @@ from apps.accounts.permissions import (
     ROLE_SUPER_ADMIN,
     get_employee_for_user,
 )
+from apps.assets.models import AssetAssignment
 from apps.attendance.models import AttendanceRecord
 from apps.audit.services import log_audit_event
 from apps.employees.models import Employee
 from apps.leave_management.models import LeaveBalance, LeavePolicy, LeaveRequest, LeaveType
 from apps.leave_management.services import apply_for_leave, calculate_leave_days, get_or_initialize_balance
+from apps.notifications.models import Notification
+from apps.offboarding.models import Resignation
+from apps.onboarding.models import OnboardingChecklist
 from apps.organization.models import CompanySettings, Department, Holiday
 from apps.payroll.models import PayrollRun, Payslip
-from .rag import retrieve_relevant_chunks
+from apps.performance.models import Goal, PerformanceReview
+from apps.projects.models import ProjectAssignment
+from apps.recruitment.models import Candidate, Interview, JobOpening
+from apps.timesheets.models import Timesheet
+from .rag import get_accessible_documents_qs, retrieve_relevant_chunks
 from .security import redact_sensitive_fields
 
 
@@ -435,9 +443,17 @@ def tool_get_holiday_list(user, args: dict) -> dict:
 
 def tool_search_hr_policies(user, args: dict) -> dict:
     query = (args.get("query") or "").strip()
-    if not query:
-        return {"data": {"matches": []}, "sources": []}
     category = args.get("category") or None
+    ready_docs = get_accessible_documents_qs(user).filter(status="READY")
+    available_documents = [
+        {"title": d.title, "category": d.category, "version": d.version}
+        for d in ready_docs.order_by("-updated_at")[:10]
+    ]
+    if not query:
+        return {
+            "data": {"matches": [], "available_documents": available_documents},
+            "sources": [],
+        }
     chunks = retrieve_relevant_chunks(user, query, category=category)
     sources = [
         {
@@ -452,12 +468,368 @@ def tool_search_hr_policies(user, args: dict) -> dict:
         }
         for c in chunks
     ]
-    return {"data": {"matches": chunks}, "sources": sources}
+    return {
+        "data": {"matches": chunks, "available_documents": available_documents},
+        "sources": sources,
+    }
+
+
+def tool_get_my_assets(user, args: dict) -> dict:
+    emp = _require_employee(user)
+    include_returned = bool(args.get("include_returned", False))
+    qs = AssetAssignment.objects.filter(employee=emp).select_related("asset")
+    if not include_returned:
+        qs = qs.filter(status="ASSIGNED")
+    rows = [
+        {
+            "asset_tag": a.asset.asset_tag,
+            "name": a.asset.name,
+            "category": a.asset.category,
+            "brand": a.asset.brand,
+            "model": a.asset.model_name,
+            "serial_number": a.asset.serial_number,
+            "assigned_date": a.assigned_date.isoformat(),
+            "return_date": a.return_date.isoformat() if a.return_date else None,
+            "status": a.status,
+            "condition": a.condition_on_return or a.condition_on_issue,
+            "warranty_expiry": a.asset.warranty_expiry.isoformat() if a.asset.warranty_expiry else None,
+        }
+        for a in qs.order_by("-assigned_date")[:20]
+    ]
+    return {"data": {"assets": rows, "count": len(rows)}}
+
+
+def tool_get_my_projects(user, args: dict) -> dict:
+    emp = _require_employee(user)
+    include_inactive = bool(args.get("include_inactive", False))
+    qs = ProjectAssignment.objects.filter(employee=emp).select_related("project", "project__manager")
+    if not include_inactive:
+        qs = qs.filter(is_active=True)
+    rows = [
+        {
+            "project_name": pa.project.name,
+            "project_code": pa.project.code,
+            "role_in_project": pa.role_in_project,
+            "allocation_percent": pa.allocation_percent,
+            "project_status": pa.project.status,
+            "is_billable": pa.project.is_billable,
+            "manager": pa.project.manager.full_name if pa.project.manager else None,
+            "start_date": pa.start_date.isoformat(),
+            "end_date": pa.end_date.isoformat() if pa.end_date else None,
+            "is_active": pa.is_active,
+        }
+        for pa in qs.order_by("-start_date")[:20]
+    ]
+    return {"data": {"projects": rows, "count": len(rows)}}
+
+
+def tool_get_my_timesheets(user, args: dict) -> dict:
+    emp = _require_employee(user)
+    today = timezone.localdate()
+    year = int(args.get("year") or today.year)
+    month = int(args.get("month") or today.month)
+    status_filter = (args.get("status") or "").upper().strip()
+
+    qs = Timesheet.objects.filter(employee=emp, date__year=year, date__month=month).select_related("project")
+    if status_filter in {"DRAFT", "SUBMITTED", "APPROVED", "REJECTED"}:
+        qs = qs.filter(status=status_filter)
+
+    total_hours = _to_float(qs.aggregate(total=Sum("hours"))["total"])
+    billable_hours = _to_float(qs.filter(is_billable=True).aggregate(total=Sum("hours"))["total"])
+    by_status = list(qs.values("status").annotate(count=Count("id"), hours=Sum("hours")).order_by("status"))
+    entries = [
+        {
+            "id": t.id,
+            "date": t.date.isoformat(),
+            "project": t.project.name if t.project else "—",
+            "hours": _to_float(t.hours),
+            "is_billable": t.is_billable,
+            "status": t.status,
+            "task_summary": t.task_summary,
+        }
+        for t in qs.order_by("-date")[:15]
+    ]
+    status_rows = [
+        {"status": r["status"], "count": r["count"], "hours": _to_float(r["hours"])}
+        for r in by_status
+    ]
+    chart_data = None
+    if status_rows:
+        chart_data = {
+            "type": "bar",
+            "title": f"Timesheet Hours by Status ({date(year, month, 1).strftime('%B %Y')})",
+            "xKey": "status",
+            "series": [{"key": "hours", "name": "Hours", "color": "#4f46e5"}],
+            "data": status_rows,
+        }
+    return {
+        "data": {
+            "year": year,
+            "month": month,
+            "label": date(year, month, 1).strftime("%B %Y"),
+            "total_hours": round(total_hours, 2),
+            "billable_hours": round(billable_hours, 2),
+            "non_billable_hours": round(total_hours - billable_hours, 2),
+            "by_status": status_rows,
+            "entries": entries,
+        },
+        "chart_data": chart_data,
+    }
+
+
+def tool_get_my_goals_and_reviews(user, args: dict) -> dict:
+    emp = _require_employee(user)
+    goals = [
+        {
+            "title": g.title,
+            "cycle": g.cycle.name if g.cycle else None,
+            "kpi_metric": g.kpi_metric,
+            "weightage": _to_float(g.weightage),
+            "progress_percent": g.progress_percent,
+            "status": g.status,
+            "target_date": g.target_date.isoformat() if g.target_date else None,
+        }
+        for g in Goal.objects.filter(employee=emp).select_related("cycle").order_by("-updated_at")[:15]
+    ]
+    reviews = [
+        {
+            "cycle": r.cycle.name if r.cycle else None,
+            "status": r.status,
+            "reviewer": r.reviewer.full_name if r.reviewer else None,
+            "self_rating": _to_float(r.self_rating) if r.self_rating is not None else None,
+            "manager_rating": _to_float(r.manager_rating) if r.manager_rating is not None else None,
+            "final_rating": _to_float(r.final_rating) if r.final_rating is not None else None,
+            "manager_feedback": r.manager_feedback[:300] if r.manager_feedback else "",
+            "promotion_recommended": r.promotion_recommended,
+        }
+        for r in PerformanceReview.objects.filter(employee=emp).select_related("cycle", "reviewer").order_by("-created_at")[:5]
+    ]
+    return {"data": {"goals": goals, "reviews": reviews}}
+
+
+def tool_get_my_notifications(user, args: dict) -> dict:
+    unread_only = bool(args.get("unread_only", False))
+    limit = min(int(args.get("limit") or 10), 25)
+    qs = Notification.objects.filter(recipient=user)
+    unread_count = qs.filter(is_read=False).count()
+    if unread_only:
+        qs = qs.filter(is_read=False)
+    items = [
+        {
+            "title": n.title,
+            "message": n.message,
+            "level": n.level,
+            "is_read": n.is_read,
+            "created_at": n.created_at.isoformat(),
+        }
+        for n in qs[:limit]
+    ]
+    return {"data": {"unread_count": unread_count, "notifications": items}}
+
+
+def tool_get_my_onboarding_offboarding(user, args: dict) -> dict:
+    emp = _require_employee(user)
+    checklist = OnboardingChecklist.objects.filter(employee=emp).select_related("buddy").prefetch_related("tasks").first()
+    onboarding_data = None
+    if checklist:
+        tasks = list(checklist.tasks.all())
+        completed = sum(1 for t in tasks if t.is_completed)
+        onboarding_data = {
+            "status": checklist.status,
+            "buddy": checklist.buddy.full_name if checklist.buddy else None,
+            "target_completion_date": checklist.target_completion_date.isoformat() if checklist.target_completion_date else None,
+            "completed_tasks": completed,
+            "total_tasks": len(tasks),
+            "pending_tasks": [
+                {"title": t.title, "category": t.category, "due_date": t.due_date.isoformat() if t.due_date else None}
+                for t in tasks if not t.is_completed
+            ][:10],
+        }
+
+    resignation = Resignation.objects.filter(employee=emp).first()
+    offboarding_data = None
+    if resignation:
+        offboarding_data = {
+            "status": resignation.status,
+            "resignation_date": resignation.resignation_date.isoformat(),
+            "proposed_last_working_day": resignation.proposed_last_working_day.isoformat(),
+            "approved_last_working_day": resignation.approved_last_working_day.isoformat() if resignation.approved_last_working_day else None,
+        }
+    return {"data": {"onboarding": onboarding_data, "offboarding": offboarding_data}}
+
+
+def tool_search_employee_directory(user, args: dict) -> dict:
+    query = (args.get("query") or "").strip()
+    is_privileged = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER)
+    qs = Employee.objects.filter(status__in=["ACTIVE", "PROBATION", "NOTICE_PERIOD"]).select_related(
+        "department", "designation", "work_location", "reporting_manager"
+    )
+    if query:
+        qs = qs.filter(
+            Q(first_name__icontains=query)
+            | Q(last_name__icontains=query)
+            | Q(employee_id__icontains=query)
+            | Q(work_email__icontains=query)
+            | Q(department__name__icontains=query)
+            | Q(designation__title__icontains=query)
+        )
+    limit = min(int(args.get("limit") or 10), 25)
+    rows = []
+    for e in qs.order_by("first_name", "last_name")[:limit]:
+        row = {
+            "employee_id": e.employee_id,
+            "full_name": e.full_name,
+            "work_email": e.work_email,
+            "department": e.department.name if e.department else None,
+            "designation": e.designation.title if e.designation else None,
+            "work_location": f"{e.work_location.name}, {e.work_location.city}" if e.work_location else None,
+            "reporting_manager": e.reporting_manager.full_name if e.reporting_manager else None,
+        }
+        if is_privileged:
+            row["status"] = e.status
+            row["joining_date"] = e.joining_date.isoformat()
+        rows.append(row)
+    return {"data": {"query": query, "count": len(rows), "employees": rows}}
 
 
 # ---------------------------------------------------------------------------
 # Manager / HR / Payroll Analytics Tools
 # ---------------------------------------------------------------------------
+
+def tool_get_pending_approvals(user, args: dict) -> dict:
+    if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER):
+        raise PermissionDenied("Pending approvals are restricted to Managers, HR Admins, and Super Admins.")
+
+    is_org_admin = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN)
+    leave_qs = LeaveRequest.objects.filter(status="PENDING").select_related("employee", "leave_type")
+    ts_qs = Timesheet.objects.filter(status="SUBMITTED").select_related("employee", "project")
+    if not is_org_admin:
+        emp = _require_employee(user)
+        leave_qs = leave_qs.filter(employee__reporting_manager=emp)
+        ts_qs = ts_qs.filter(employee__reporting_manager=emp)
+
+    pending_leaves = [
+        {
+            "id": lr.id,
+            "employee": f"{lr.employee.full_name} ({lr.employee.employee_id})",
+            "leave_type": lr.leave_type.name,
+            "start_date": lr.start_date.isoformat(),
+            "end_date": lr.end_date.isoformat(),
+            "total_days": _to_float(lr.total_days),
+            "reason": lr.reason[:120],
+        }
+        for lr in leave_qs.order_by("created_at")[:15]
+    ]
+    pending_timesheets = [
+        {
+            "id": ts.id,
+            "employee": f"{ts.employee.full_name} ({ts.employee.employee_id})",
+            "project": ts.project.name if ts.project else "—",
+            "date": ts.date.isoformat(),
+            "hours": _to_float(ts.hours),
+        }
+        for ts in ts_qs.order_by("date")[:15]
+    ]
+    return {
+        "data": {
+            "scope": "organization" if is_org_admin else "direct_reports",
+            "pending_leave_count": leave_qs.count(),
+            "pending_timesheet_count": ts_qs.count(),
+            "pending_leaves": pending_leaves,
+            "pending_timesheets": pending_timesheets,
+        }
+    }
+
+
+def tool_get_recruitment_summary(user, args: dict) -> dict:
+    if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER):
+        raise PermissionDenied("Recruitment data is restricted to Managers, HR Admins, and Super Admins.")
+
+    is_org_admin = user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN)
+    now = timezone.now()
+    jobs_qs = JobOpening.objects.filter(status="OPEN").select_related("department")
+    candidates_qs = Candidate.objects.all()
+    interviews_qs = Interview.objects.filter(status="SCHEDULED", scheduled_at__gte=now).select_related(
+        "candidate", "candidate__job_opening", "interviewer"
+    )
+    if not is_org_admin:
+        emp = _require_employee(user)
+        jobs_qs = jobs_qs.filter(hiring_manager=emp)
+        candidates_qs = candidates_qs.filter(job_opening__hiring_manager=emp)
+        interviews_qs = interviews_qs.filter(Q(interviewer=emp) | Q(candidate__job_opening__hiring_manager=emp))
+
+    stage_breakdown = list(candidates_qs.values("stage").annotate(count=Count("id")).order_by("-count"))
+    open_jobs = [
+        {
+            "code": j.code,
+            "title": j.title,
+            "department": j.department.name if j.department else "—",
+            "positions": j.positions_count,
+        }
+        for j in jobs_qs.order_by("-created_at")[:15]
+    ]
+    upcoming_interviews = [
+        {
+            "candidate": f"{i.candidate.first_name} {i.candidate.last_name}",
+            "job": i.candidate.job_opening.title if i.candidate.job_opening else "—",
+            "round": i.round_name,
+            "scheduled_at": i.scheduled_at.isoformat(),
+            "interviewer": i.interviewer.full_name if i.interviewer else "—",
+        }
+        for i in interviews_qs.order_by("scheduled_at")[:10]
+    ]
+    chart_data = None
+    if stage_breakdown:
+        chart_data = {
+            "type": "bar",
+            "title": "Candidate Pipeline by Stage",
+            "xKey": "stage",
+            "series": [{"key": "count", "name": "Candidates", "color": "#4f46e5"}],
+            "data": stage_breakdown,
+        }
+    return {
+        "data": {
+            "scope": "organization" if is_org_admin else "assigned_hiring",
+            "open_job_count": jobs_qs.count(),
+            "total_candidates": candidates_qs.count(),
+            "open_jobs": open_jobs,
+            "stage_breakdown": stage_breakdown,
+            "upcoming_interviews": upcoming_interviews,
+        },
+        "chart_data": chart_data,
+    }
+
+
+def tool_get_onboarding_offboarding_summary(user, args: dict) -> dict:
+    if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN):
+        raise PermissionDenied("Onboarding and offboarding summaries are restricted to HR/Super Admins.")
+
+    active_onboarding = [
+        {
+            "employee": f"{c.employee.full_name} ({c.employee.employee_id})",
+            "status": c.status,
+            "target_date": c.target_completion_date.isoformat() if c.target_completion_date else None,
+        }
+        for c in OnboardingChecklist.objects.exclude(status="COMPLETED").select_related("employee")[:15]
+    ]
+    active_resignations = [
+        {
+            "employee": f"{r.employee.full_name} ({r.employee.employee_id})",
+            "status": r.status,
+            "resignation_date": r.resignation_date.isoformat(),
+            "last_working_day": (r.approved_last_working_day or r.proposed_last_working_day).isoformat(),
+        }
+        for r in Resignation.objects.exclude(status__in=["WITHDRAWN", "COMPLETED"]).select_related("employee")[:15]
+    ]
+    return {
+        "data": {
+            "active_onboarding_count": len(active_onboarding),
+            "active_onboarding": active_onboarding,
+            "active_resignations_count": len(active_resignations),
+            "active_resignations": active_resignations,
+        }
+    }
+
 
 def tool_get_department_statistics(user, args: dict) -> dict:
     if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER):
@@ -732,6 +1104,106 @@ TOOL_SPECS = [
         },
     },
     {
+        "name": "get_my_assets",
+        "fn": tool_get_my_assets,
+        "roles": None,
+        "description": "List company assets (laptop, monitor, accessories, etc.) assigned to the authenticated employee.",
+        "parameters": {
+            "type": "object",
+            "properties": {"include_returned": {"type": "boolean"}},
+            "required": [],
+        },
+    },
+    {
+        "name": "get_my_projects",
+        "fn": tool_get_my_projects,
+        "roles": None,
+        "description": "List projects assigned to the authenticated employee with role, allocation %, and manager.",
+        "parameters": {
+            "type": "object",
+            "properties": {"include_inactive": {"type": "boolean"}},
+            "required": [],
+        },
+    },
+    {
+        "name": "get_my_timesheets",
+        "fn": tool_get_my_timesheets,
+        "roles": None,
+        "description": "Summarize the authenticated employee's timesheet hours (billable/non-billable, by status, and recent entries) for a given month.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "year": {"type": "integer"},
+                "month": {"type": "integer"},
+                "status": {"type": "string", "enum": ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"]},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_my_goals_and_reviews",
+        "fn": tool_get_my_goals_and_reviews,
+        "roles": None,
+        "description": "Retrieve the authenticated employee's performance goals, KPI progress, and recent appraisal reviews.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "get_my_notifications",
+        "fn": tool_get_my_notifications,
+        "roles": None,
+        "description": "Retrieve recent or unread HRMS notifications for the authenticated user.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "unread_only": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_my_onboarding_offboarding",
+        "fn": tool_get_my_onboarding_offboarding,
+        "roles": None,
+        "description": "Check the authenticated employee's onboarding checklist progress and/or resignation/offboarding status.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "search_employee_directory",
+        "fn": tool_search_employee_directory,
+        "roles": None,
+        "description": "Search the company employee directory by name, employee ID, email, department, or designation (returns non-sensitive contact info only).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_pending_approvals",
+        "fn": tool_get_pending_approvals,
+        "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER],
+        "description": "List pending leave requests and submitted timesheets awaiting approval (direct reports for Managers, org-wide for HR/Super Admin).",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "get_recruitment_summary",
+        "fn": tool_get_recruitment_summary,
+        "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER],
+        "description": "Get open job openings, candidate pipeline breakdown by stage, and upcoming interviews.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "get_onboarding_offboarding_summary",
+        "fn": tool_get_onboarding_offboarding_summary,
+        "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN],
+        "description": "Get active onboarding checklists and ongoing resignations/offboarding queue (HR/Super Admin only).",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
         "name": "get_department_statistics",
         "fn": tool_get_department_statistics,
         "roles": [ROLE_SUPER_ADMIN, ROLE_HR_ADMIN, ROLE_MANAGER],
@@ -791,6 +1263,83 @@ def get_authorized_tool_schemas(user) -> list[dict]:
                 },
             })
     return schemas
+
+
+def get_user_capabilities(user) -> dict:
+    """Return role-tailored capabilities and suggested questions for the authenticated user."""
+    roles = list(user.role_codes)
+    suggestions = [
+        "Check my leave balance",
+        "Summarize my attendance this month",
+        "Explain my latest payslip",
+        "Show my assigned assets",
+        "Show my timesheets this month",
+        "Show my performance goals",
+    ]
+    categories = [
+        "Profile & Directory",
+        "Leave (Balance, History, Apply with Confirmation)",
+        "Attendance & Holidays",
+        "Payslips (Published only)",
+        "Assets, Projects & Timesheets",
+        "Goals, Reviews & Notifications",
+        "Onboarding / Offboarding Status",
+        "HR Policy Search (RAG)",
+    ]
+
+    if user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN):
+        categories.extend([
+            "Pending Leave & Timesheet Approvals (Org-wide)",
+            "Department & Headcount Analytics",
+            "Attendance & Leave Analytics",
+            "Recruitment Pipeline & Interviews",
+            "Onboarding & Offboarding Queue",
+        ])
+        suggestions = [
+            "Show pending approvals",
+            "How many employees are currently active?",
+            "Show recruitment pipeline summary",
+            "Show active onboarding and offboarding",
+            "Show department-wise leave usage",
+            "Show monthly attendance statistics",
+        ]
+    elif user.has_role(ROLE_MANAGER):
+        categories.extend([
+            "Pending Team Approvals (Leave & Timesheets)",
+            "Direct Reports Summary",
+            "Team Attendance & Leave Analytics",
+            "Assigned Hiring & Interviews",
+        ])
+        suggestions = [
+            "Show pending approvals for my team",
+            "Show my direct reports",
+            "Show team attendance statistics",
+            "Show my upcoming interviews",
+            "Check my leave balance",
+            "Show my timesheets this month",
+        ]
+
+    if user.has_role(ROLE_SUPER_ADMIN, ROLE_PAYROLL_ADMIN):
+        categories.append("Payroll Expenditure Analytics")
+        if not user.has_role(ROLE_SUPER_ADMIN, ROLE_HR_ADMIN):
+            suggestions = [
+                "Show payroll expenditure analytics",
+                "Explain my latest payslip",
+                "Check my leave balance",
+                "Summarize my attendance this month",
+                "Show my assigned assets",
+                "Search HR policies",
+            ]
+        elif "Show payroll expenditure analytics" not in suggestions:
+            suggestions[-1] = "Show payroll expenditure analytics"
+
+    tool_names = [s["function"]["name"] for s in get_authorized_tool_schemas(user)]
+    return {
+        "roles": roles,
+        "categories": categories,
+        "suggested_questions": suggestions,
+        "authorized_tools": tool_names,
+    }
 
 
 def execute_tool(user, name: str, args: dict | None = None, *, request=None) -> dict:
