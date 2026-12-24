@@ -123,6 +123,13 @@ class KnowledgeDocumentUploadSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Only PDF, DOCX, and TXT files are supported.")
         if value.size > 20 * 1024 * 1024:
             raise serializers.ValidationError("File size must not exceed 20 MB.")
+        import os
+        from config.security import validate_file_signature
+
+        _, ext = os.path.splitext(name)
+        valid_sig, sig_err = validate_file_signature(value, ext)
+        if not valid_sig:
+            raise serializers.ValidationError(sig_err)
         return value
 
 

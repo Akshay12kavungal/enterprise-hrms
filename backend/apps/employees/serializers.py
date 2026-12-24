@@ -191,6 +191,13 @@ class EmployeeDocumentSerializer(serializers.ModelSerializer):
         }
         if content_type and content_type not in allowed_mimes:
             raise serializers.ValidationError(f"Unsupported file MIME type: {content_type}.")
+        import os
+        from config.security import validate_file_signature
+
+        _, ext = os.path.splitext(name)
+        valid_sig, sig_err = validate_file_signature(value, ext)
+        if not valid_sig:
+            raise serializers.ValidationError(sig_err)
         return value
 
 
